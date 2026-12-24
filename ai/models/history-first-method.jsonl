@@ -1,0 +1,1 @@
+{"matches": 1000, "positions": 79789, "loss_hand": 0.4742186963558197, "loss_learned": 0.4534992277622223, "right_hand": 0.7640506625175476, "right_learned": 0.776464581489563, "against": 0, "score": 0.3933333333333333, "low": 0.33666666666666667, "high": 0.44674999999999876, "test_matches": 300, "kept": false, "version": 0, "seconds": [827, 18, 442]}

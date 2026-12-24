@@ -1,0 +1,5 @@
+build/
+.venv/
+__pycache__/
+ai/matches/
+ai/models/trial.json

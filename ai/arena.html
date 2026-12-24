@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Look-ahead arena</title>
+<style>
+  :root {
+    --ground: #20261f; --panel: #2a3129; --line: #465043; --ink: #f1efe4; --soft: #b9bfae;
+    --you: #6db7ff; --foe: #ff8b73; --hint: #ffd75e; --grass: #54703f; --grass2: #4c673a; --water: #3f7f94; --wood: #a88455;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--ground); color: var(--ink); font: 16px/1.45 "Segoe UI", system-ui, sans-serif; }
+  main { display: grid; grid-template-columns: auto minmax(300px, 420px); gap: 28px; justify-content: center; padding: 20px; }
+  h1 { font-size: 1.3rem; margin: 0 0 12px; }
+  h2 { font-size: 1rem; margin: 22px 0 8px; }
+  canvas { display: block; height: min(calc(100vh - 170px), 860px); min-height: 420px; aspect-ratio: 18 / 34; border-radius: 6px; cursor: crosshair; }
+  button, select { font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 8px 12px; }
+  button { cursor: pointer; }
+  button:hover:not(:disabled) { border-color: var(--soft); }
+  button:disabled { opacity: .45; cursor: default; }
+  button[aria-pressed=true] { background: var(--ink); color: var(--ground); border-color: var(--ink); }
+  :focus-visible { outline: 3px solid var(--hint); outline-offset: 2px; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  label { display: grid; gap: 4px; color: var(--soft); font-size: .9rem; margin-bottom: 8px; }
+  select { width: 100%; color: var(--ink); }
+  #hand { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-top: 10px; }
+  #hand button { padding: 6px 4px; min-height: 58px; font-size: .85rem; line-height: 1.2; }
+  #hand b { display: block; font-size: 1rem; color: #e7a5f5; }
+  #hand button[aria-pressed=true] b { color: #7a2a8c; }
+  #bar { height: 12px; background: #15190f; border-radius: 6px; overflow: hidden; margin-top: 10px; }
+  #fill { height: 100%; width: 0; background: #cf6ee6; }
+  #advice { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; min-height: 236px; align-content: start; }
+  #advice button { width: 100%; display: grid; grid-template-columns: 30px 1fr auto; gap: 10px; text-align: left; align-items: center; }
+  #advice i { font-style: normal; font-weight: 700; width: 28px; height: 28px; border-radius: 50%; background: var(--hint); color: #2b2500; display: grid; place-items: center; }
+  #advice small { display: block; color: var(--soft); }
+  #advice p { margin: 0; color: var(--soft); }
+  #version { margin: -8px 0 12px; color: var(--soft); font-size: .9rem; }
+  #status { min-height: 1.5em; margin: 10px 0 0; }
+  #log { margin: 0; padding: 0; list-style: none; color: var(--soft); font-size: .9rem; min-height: 13.2em; }
+  .you { color: var(--you); } .foe { color: var(--foe); }
+  .num { font-variant-numeric: tabular-nums; }
+  @media (max-width: 780px) { main { grid-template-columns: 1fr; padding: 12px; } canvas { height: auto; width: 100%; max-width: 420px; margin: auto; } }
+</style>
+</head>
+<body>
+<main>
+  <section aria-label="Arena">
+    <canvas id="arena" width="540" height="1020" role="img" aria-label="The arena, your side at the bottom"></canvas>
+    <div id="bar" role="img" aria-label="Your elixir"><div id="fill"></div></div>
+    <div id="hand" aria-label="Your hand"></div>
+  </section>
+  <section>
+    <h1>Look-ahead arena</h1>
+    <p id="version"></p>
+    <div class="row" role="group" aria-label="Who plays blue">
+      <button id="assist" aria-pressed="true">I play, with suggestions</button>
+      <button id="auto" aria-pressed="false">AI plays for me</button>
+    </div>
+    <div class="row" style="margin-top:8px">
+      <button id="pause">Start</button>
+      <span class="row" role="group" aria-label="Speed">
+        <button data-speed="1" aria-pressed="true">1x</button><button data-speed="2" aria-pressed="false">2x</button><button data-speed="8" aria-pressed="false">8x</button>
+      </span>
+      <span id="clock" class="num"></span>
+    </div>
+    <p id="status" role="status"></p>
+    <h2>Best plays right now</h2>
+    <ol id="advice"></ol>
+    <h2>Recent plays</h2>
+    <ul id="log"></ul>
+    <h2>New match</h2>
+    <label>Your deck<select id="mine"></select></label>
+    <label>Opponent's deck<select id="theirs"></select></label>
+    <button id="new">Start a new match</button>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id), cv = $('arena'), g = cv.getContext('2d'), S = 30, W = 18, H = 34;
+let state = null, running = false, auto = false, speed = 1, picked = null, play = null, busy = false;
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const px = x => (x + .5) * S, py = y => (H - 1 - y + .5) * S;      // your side is drawn at the bottom
+
+async function ask(path, body) {
+  const r = await fetch(path, body ? {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)} : {});
+  const d = await r.json();
+  if (!r.ok) throw new Error(d.error);
+  return d;
+}
+async function advance(ticks) {
+  if (busy || !state) return;
+  busy = true;
+  const p = play; play = null;
+  try { state = await ask('/tick', {ticks, auto, play: p}); show(); }
+  catch (e) { running = false; $('pause').textContent = 'Resume'; $('status').textContent = 'The match stopped: ' + e.message + '. Is serve.py still running?'; }
+  busy = false;
+}
+async function loop() {
+  const t = performance.now();
+  if (running && state && state.result === null) await advance(2 * speed);
+  setTimeout(loop, Math.max(20, 200 - (performance.now() - t)));
+}
+function send(slot, cell) {
+  play = {slot, cell}; picked = null;
+  if (running) return;
+  advance(1);          // while paused, one tick puts the card down
+}
+function show() {
+  const s = state, over = s.tick >= 1800, left = Math.max(0, (over ? s.max_ticks : 1800) - s.tick) / 10;   // 3:00, then overtime
+  $('version').textContent = (s.version ? 'AI version ' + s.version + ', trained on ' + s.trained.toLocaleString() + ' matches.' : 'AI version 0, before any training.') + ' It learns from finished matches the next time it trains.';
+  $('clock').textContent = (over ? 'Overtime ' : '') + Math.floor(left / 60) + ':' + String(Math.floor(left % 60)).padStart(2, '0') + ' left' + (s.boost > 1 ? ', ' + s.boost + 'x elixir' : '');
+  $('fill').style.width = s.elixir[0] * 10 + '%';
+  $('bar').setAttribute('aria-label', 'Your elixir: ' + Math.floor(s.elixir[0]) + ' of 10');
+  if (s.result !== null) {
+    $('status').textContent = s.result === 1 ? 'Blue wins.' : s.result === 0 ? 'Red wins.' : 'Draw.';
+    running = false; $('pause').textContent = 'Match over'; $('pause').disabled = true;
+  } else if (s.note) $('status').textContent = s.note;
+  else $('status').textContent = picked !== null && s.hand[picked] ? 'Click a lit square to place ' + s.hand[picked].name + '.' : '';
+  sync($('hand'), s.hand.map((c, i) => ({key: i, html: `<b>${c.cost}</b>${c.name}`, off: !c.ok || auto || s.result !== null, on: picked === i, go: () => { picked = picked === i ? null : i; show(); }})));
+  const items = s.advice.map((a, i) => ({key: i, html: `<i>${i + 1}</i><span>${a.card}<small>${a.why.slice(0, 2).join(', ')}</small></span><span class="num">+${a.gain.toFixed(1)}</span>`, off: auto, go: () => send(a.slot, a.cell)}));
+  sync($('advice'), items, 'li');
+  if (!items.length && s.result === null) $('advice').innerHTML = '<li><p>Wait. No play beats saving elixir right now.</p></li>';
+  $('log').replaceChildren(...s.log.slice().reverse().map(l => {
+    const li = document.createElement('li'), who = document.createElement('span');
+    who.className = l.team ? 'foe' : 'you'; who.textContent = l.team ? 'Red' : l.by === 'AI' ? 'Blue (AI)' : 'You';
+    li.append(who, ' played ' + l.card + ' at ' + Math.floor(l.tick / 600) + ':' + String(Math.floor(l.tick / 10 % 60)).padStart(2, '0')); return li;
+  }));
+  draw();
+}
+// Reuses buttons between updates, so a click or keyboard focus is not lost when the state refreshes.
+function sync(box, items, wrap) {
+  const want = items.length;
+  if (box.querySelectorAll('button').length !== want || box.querySelector('p')) {
+    box.replaceChildren(...items.map(() => { const b = document.createElement('button'); if (!wrap) return b; const w = document.createElement(wrap); w.append(b); return w; }));
+  }
+  box.querySelectorAll('button').forEach((b, i) => {
+    if (b.dataset.html !== items[i].html) { b.innerHTML = items[i].html; b.dataset.html = items[i].html; }
+    b.disabled = !!items[i].off; b.onclick = items[i].go;
+    if ('on' in items[i]) b.setAttribute('aria-pressed', !!items[i].on);
+  });
+}
+function draw() {
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    g.fillStyle = css((x + y) % 2 ? '--grass' : '--grass2'); g.fillRect(x * S, y * S, S, S);
+  }
+  g.fillStyle = css('--water'); g.fillRect(0, py(17) - S / 2, W * S, 2 * S);
+  g.fillStyle = css('--wood'); for (const x of [2, 14]) g.fillRect(x * S, py(17) - S / 2 - 4, 2 * S, 2 * S + 8);
+  if (picked !== null && state.hand[picked]) {
+    g.fillStyle = 'rgba(255,255,255,.22)';
+    [...state.hand[picked].legal].forEach((v, c) => { if (v === '1') g.fillRect((c % W) * S + 1, (H - 1 - Math.floor(c / W)) * S + 1, S - 2, S - 2); });
+  }
+  g.textAlign = 'center'; g.textBaseline = 'middle';
+  const units = state.units.slice().sort((a, b) => b.tower - a.tower || a.flying - b.flying || b.y - a.y), named = [];
+  for (const u of units) {
+    const x = px(u.x), y = py(u.y), r = u.tower ? 38 : u.building ? 22 : 12, team = css(u.team ? '--foe' : '--you');
+    g.globalAlpha = u.deploying ? .55 : 1; g.fillStyle = team; g.strokeStyle = '#14180f'; g.lineWidth = 2;
+    g.beginPath();
+    if (u.tower || u.building) g.rect(x - r, y - r, 2 * r, 2 * r); else g.arc(x, y, r, 0, 7);
+    g.fill(); g.stroke();
+    if (u.flying) { g.strokeStyle = '#fff'; g.beginPath(); g.arc(x, y, r + 4, 3.5, 5.9); g.stroke(); }
+    g.globalAlpha = 1;
+    g.fillStyle = '#14180f'; g.fillRect(x - r, y - r - 9, 2 * r, 6); g.fillStyle = u.hp > .35 ? '#c9f28a' : '#ffb03b'; g.fillRect(x - r + 1, y - r - 8, (2 * r - 2) * u.hp, 4);
+    if (u.tower) { g.fillStyle = '#14180f'; g.font = '700 17px "Segoe UI", sans-serif'; g.fillText(Math.ceil(u.hp * 100) + '%', x, y); }
+    else if (!named.some(n => n.name === u.name && n.team === u.team && Math.hypot(n.x - x, n.y - y) < 90)) named.push({name: u.name, team: u.team, x, y, r});
+  }
+  g.font = '600 15px "Segoe UI", sans-serif'; g.lineWidth = 4; g.strokeStyle = '#14180f'; g.fillStyle = '#fff';
+  for (const n of named) {                       // one label per squad, kept inside the arena
+    const half = g.measureText(n.name).width / 2 + 4, x = Math.min(Math.max(n.x, half), W * S - half);
+    g.strokeText(n.name, x, n.y + n.r + 11); g.fillText(n.name, x, n.y + n.r + 11);
+  }
+  state.advice.slice().reverse().forEach((a, i, all) => {
+    const x = px(a.x), y = py(a.y);
+    g.strokeStyle = css('--hint'); g.lineWidth = 3; g.setLineDash([6, 4]); g.beginPath(); g.arc(x, y, 19, 0, 7); g.stroke(); g.setLineDash([]);
+    g.fillStyle = css('--hint'); g.beginPath(); g.arc(x, y, 12, 0, 7); g.fill();
+    g.fillStyle = '#2b2500'; g.font = '700 16px "Segoe UI", sans-serif'; g.fillText(all.length - i, x, y + 1);
+  });
+}
+cv.onclick = e => {
+  if (picked === null || !state || state.result !== null) return;
+  const b = cv.getBoundingClientRect(), x = Math.floor((e.clientX - b.left) / b.width * W), y = H - 1 - Math.floor((e.clientY - b.top) / b.height * H);
+  if (x >= 0 && x < W && y >= 0 && y < H) send(picked, y * W + x);
+};
+function setMode(v) { auto = v; picked = null; $('auto').setAttribute('aria-pressed', v); $('assist').setAttribute('aria-pressed', !v); if (state) show(); }
+$('auto').onclick = () => setMode(true); $('assist').onclick = () => setMode(false);
+$('pause').onclick = () => { running = !running; $('pause').textContent = running ? 'Pause' : 'Resume'; };
+document.querySelectorAll('[data-speed]').forEach(b => b.onclick = () => { speed = +b.dataset.speed; document.querySelectorAll('[data-speed]').forEach(o => o.setAttribute('aria-pressed', o === b)); });
+async function fresh() {
+  while (busy) await new Promise(r => setTimeout(r, 20));
+  try { state = await ask('/new', {mine: $('mine').value, theirs: $('theirs').value}); }
+  catch (e) { $('status').textContent = 'Could not start a match: ' + e.message; return; }
+  running = false; picked = play = null; $('pause').disabled = false; $('pause').textContent = 'Start'; show();
+}
+$('new').onclick = fresh;
+onkeydown = e => { const n = +e.key - 1; if (e.target.tagName !== 'SELECT' && state && !auto && n >= 0 && n < 4 && state.hand[n].ok) { picked = n; show(); } };
+(async () => {
+  try {
+    const decks = await ask('/decks');
+    for (const id of ['mine', 'theirs']) $(id).append(...decks.map(d => new Option(d.name, d.id)));
+    $('theirs').selectedIndex = 1;
+    await fresh(); loop();
+  } catch (e) { $('status').textContent = 'Could not reach the simulator: ' + e.message; }
+})();
+</script>
+</body>
+</html>

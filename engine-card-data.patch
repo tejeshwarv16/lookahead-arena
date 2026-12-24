@@ -1,0 +1,130 @@
+diff --git a/include/core/CardRegistry.h b/include/core/CardRegistry.h
+index ed0b7e6..e62bec0 100644
+--- a/include/core/CardRegistry.h
++++ b/include/core/CardRegistry.h
+@@ -1,4 +1,5 @@
+ #pragma once
++#include <stdexcept>
+ #include <string>
+ #include <functional>
+ #include <unordered_map>
+@@ -103,6 +104,8 @@ inline constexpr int CARD_ID_COUNT = 185;
+ class CardRegistry {
+ private:
+     std::unordered_map<int, CardDefinition> cards;
++    // The stats behind each card in `cards`, kept so deriveCard can edit them.
++    std::unordered_map<int, CardStats> statsById;
+ 
+     static CardStats troop(int id, std::string name, float cost, Archetype archetype,
+         int hp, float speed, float attackRange, int damage, int attackCooldown, char symbol) {
+@@ -396,6 +399,7 @@ private:
+     }
+ 
+     void add(const CardStats& stats) {
++        statsById[stats.id] = stats;
+         CardDefinition def;
+         def.id = stats.id;
+         def.name = stats.name;
+@@ -1705,6 +1709,40 @@ public:
+         return nullptr;
+     }
+ 
++    // The full stats behind a card; nullptr for unknown ids and Evolutions.
++    const CardStats* getStats(int id) const {
++        auto it = statsById.find(id);
++        return it == statsById.end() ? nullptr : &it->second;
++    }
++
++    // Runtime card data: copies card `baseId`, applies numeric overrides and
++    // registers it as `id` (the same id rebalances the card, a free one adds a
++    // card). Call between matches only: live matches share this registry.
++    // numbers only, and an Evolution keeps its old base stats; add
++    // mechanics and evolutions when a real balance patch needs them.
++    void deriveCard(int baseId, int id, const std::string& name,
++                    const std::unordered_map<std::string, double>& overrides) {
++        auto it = statsById.find(baseId);
++        if (it == statsById.end()) throw std::invalid_argument("unknown base card id " + std::to_string(baseId));
++        if (id < 0 || id >= CARD_ID_COUNT) throw std::invalid_argument("card id out of range: " + std::to_string(id));
++        if (id != baseId && cards.count(id)) throw std::invalid_argument("card id already used: " + std::to_string(id));
++        CardStats s = it->second;
++        s.id = id;
++        if (!name.empty()) s.name = name;
++        for (const auto& [key, v] : overrides) {
++            if (!(v >= 0.0 && v <= 100000.0)) throw std::invalid_argument("bad value for " + key);
++            if (key == "cost") s.cost = static_cast<float>(v);
++            else if (key == "hp") s.hp = static_cast<int>(v);
++            else if (key == "damage") s.damage = static_cast<int>(v);
++            else if (key == "hit_ticks") s.attackCooldown = static_cast<int>(v);
++            else if (key == "range") s.attackRange = static_cast<float>(v);
++            else if (key == "tiles_per_min") s.speed = static_cast<float>(v) * REAL_TILES_PER_MIN_TO_ENGINE * MOVEMENT_SPEED_SCALE;
++            else if (key == "spell_radius") s.spellRadius = static_cast<float>(v);
++            else throw std::invalid_argument("unknown card field: " + key);
++        }
++        add(s);
++    }
++
+     const std::unordered_map<int, CardDefinition>& getAllCards() const {
+         return cards;
+     }
+diff --git a/src/bindings.cpp b/src/bindings.cpp
+index 16dd1e4..b98c163 100644
+--- a/src/bindings.cpp
++++ b/src/bindings.cpp
+@@ -236,6 +236,57 @@ PYBIND11_MODULE(clash_royale_env, m) {
+     m.def("get_all_card_ids", &getAllCardIds,
+         "All ids CardRegistry currently has registered (real, playable cards only).");
+ 
++    m.def("get_card_stats", [](int cardId) {
++        const CardStats* s = CardRegistry::getInstance().getStats(cardId);
++        if (!s) throw std::invalid_argument("get_card_stats: no stats for card id " + std::to_string(cardId));
++        const CardStats* second = s->secondaryUnit.get();
++        const bool spell = s->archetype == Archetype::Spell;
++        std::unordered_map<std::string, double> d;
++        d["cost"] = s->cost;
++        d["is_spell"] = spell;
++        d["is_building"] = s->archetype == Archetype::DefensiveBuilding;
++        d["ranged"] = s->archetype == Archetype::RangedSquad || s->archetype == Archetype::RangedBuildingTargeter;
++        d["targets_buildings"] = s->archetype == Archetype::MeleeBuildingTargeter || s->archetype == Archetype::RangedBuildingTargeter;
++        d["hp"] = s->hp;
++        d["shield"] = s->shieldHp;
++        d["damage"] = s->damage;
++        d["hit_ticks"] = s->attackCooldown;
++        d["range"] = s->attackRange;
++        d["sight"] = s->sightRange;
++        d["speed"] = s->speed;
++        d["count"] = static_cast<double>(s->spawnOffsets.size());
++        d["flying"] = s->isFlying;
++        d["targets_air"] = s->targetsAir;
++        d["ignores_river"] = s->ignoresRiver;
++        d["splash"] = s->splashRadius;
++        d["split_targets"] = s->maxSplitTargets;
++        d["dies_after_hit"] = s->dieAfterFirstHit;
++        d["charge"] = s->chargeMultiplier;
++        d["ramp"] = s->rampFullTick > 0;
++        d["deploy_anywhere"] = s->deployAnywhere;
++        d["deploy_burst"] = s->spawnEffectDamage;
++        d["on_hit_effect"] = s->onHit != nullptr || s->spellOnHit != nullptr;
++        d["death_effect"] = s->deathEffect != nullptr;
++        d["spawner"] = s->periodicEffect != nullptr || s->spellSpawnEffect != nullptr;
++        d["second_hp"] = second ? second->hp * static_cast<double>(second->spawnOffsets.size()) : 0.0;
++        d["second_damage"] = second ? second->damage * static_cast<double>(second->spawnOffsets.size()) : 0.0;
++        d["spell_radius"] = s->spellRadius;
++        d["spell_delay"] = s->spellDelayTicks;
++        d["spell_hits"] = spell ? s->spellRemainingHits : 0;
++        d["spell_ground_only"] = s->spellGroundOnly;
++        d["spell_roll"] = s->spellRollRange;
++        d["spell_knockback"] = s->spellKnockback;
++        d["spell_buffs_allies"] = s->spellBuffsAllies || s->spellClonesAllies;
++        d["spell_own_side"] = s->spellOwnSideOnly;
++        return d;
++    }, py::arg("card_id"), "The numbers a card is made of, for a model that reads stats instead of ids.");
++
++    m.def("derive_card", [](int baseId, int id, const std::string& name,
++                            const std::unordered_map<std::string, double>& overrides) {
++        CardRegistry::getInstance().deriveCard(baseId, id, name, overrides);
++    }, py::arg("base_id"), py::arg("card_id"), py::arg("name") = "", py::arg("overrides"),
++       "Rebalance a card (card_id == base_id) or add one derived from it.");
++
+     // Per-card registry facts: whether a card is a spell (spells are exempt
+     // from the own-half rule), its cost (for the affordability mask), and
+     // Champion / Hero flags. Read-only.
