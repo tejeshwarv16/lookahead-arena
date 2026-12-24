@@ -73,6 +73,6 @@ Run the checks: `python ai/check_agent.py`, `check_learn.py`, `check_serve.py` a
 
 ## Credit
 
-The simulator is [ClashRoyaleAi](https://github.com/itzik123/ClashRoyaleAi) by itzik123 and contributors (MIT licence). It is linked in `engine/` at a fixed version, not copied here. Everything else in this repository is under the MIT licence in `LICENSE`.
+The simulator is [ClashRoyaleAi](https://github.com/itzik123/ClashRoyaleAi) by itzik123 and contributors (MIT licence). It is linked in `engine/` at a fixed version, not copied here. `engine-card-data.patch` changes their code, so it stays under their licence.
 
 This is an unofficial project. It is not affiliated with, endorsed by or sponsored by Supercell. Clash Royale is a trademark of Supercell.
